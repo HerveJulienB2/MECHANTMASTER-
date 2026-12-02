@@ -24,6 +24,9 @@ MechantProcessor::MechantProcessor()
     analogModel.bind (apvts, "analog_model");
     analogDrive.bind (apvts, "analog_drive");
     autoGainAmt.bind (apvts, "autogain");
+    // latence connue des la creation (elle ne depend pas de la frequence d'echantillonnage) :
+    // l'hote peut la compenser avant meme le premier prepareToPlay
+    setLatencySamples (roundToInt (driveRack.latency() + outStage.latency()));
     for (int r = 0; r < Params::numRacks; ++r)
         if (Params::hasAutoGain (r))
             rackAuto[r].bind (apvts, Params::autoId (r));

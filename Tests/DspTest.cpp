@@ -231,6 +231,10 @@ int main (int argc, char** argv)
         return 0;
     }
     const bool qualityOk = qualityTests();
+    {
+        MechantProcessor fresh;
+        std::printf ("latence annoncee avant preparation : %d\n", fresh.getLatencySamples());
+    }
     const bool lufsOk = loudnessTest (48000.0) && loudnessTest (44100.0) && monoBassTest();
     MechantProcessor p;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
