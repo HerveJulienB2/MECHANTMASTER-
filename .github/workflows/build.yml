@@ -67,15 +67,29 @@ jobs:
           fi
           $RUN $PV --strictness-level 10 --validate-in-process --timeout-ms 600000 "build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3"
 
+      # signature ad hoc propre : aucun attribut etendu, signature verifiee en mode strict
       - name: Signature ad hoc (macOS)
         if: runner.os == 'macOS'
-        run: codesign --force --deep -s - "build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3"
+        run: |
+          B="build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3"
+          xattr -cr "$B"
+          find "$B" -name '._*' -delete
+          codesign --force --deep --sign - --timestamp=none "$B"
+          codesign --verify --deep --strict --verbose=2 "$B"
+          codesign -dv "$B" 2>&1 | grep -E "Signature|Identifier"
+          lipo -info "$B/Contents/MacOS/Mechant Master"
 
+      # zip sans fourche de ressources ni attributs etendus (rien qui puisse casser la signature)
       - name: Archive du plugin (macOS)
         if: runner.os == 'macOS'
         run: |
           cd build/MechantMaster_artefacts/Release/VST3
-          ditto -c -k --keepParent "Mechant Master.vst3" "$GITHUB_WORKSPACE/MechantMaster-macOS.zip"
+          ditto -c -k --norsrc --noextattr --noqtn --keepParent "Mechant Master.vst3" "$GITHUB_WORKSPACE/MechantMaster-macOS.zip"
+          cd "$GITHUB_WORKSPACE"
+          if unzip -l MechantMaster-macOS.zip | grep -E "__MACOSX|/\._"; then echo "attributs etendus dans le zip"; exit 1; fi
+          mkdir check && ditto -x -k MechantMaster-macOS.zip check
+          codesign --verify --deep --strict "check/Mechant Master.vst3"
+          cp scripts/install-mac.sh "$GITHUB_WORKSPACE/install-mac.sh"
 
       - name: Archive du plugin (Windows)
         if: runner.os == 'Windows'
@@ -92,7 +106,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MechantMaster-${{ matrix.name }}
-          path: MechantMaster-${{ matrix.name }}.zip
+          path: |
+            MechantMaster-${{ matrix.name }}.zip
+            install-mac.sh
+          if-no-files-found: ignore
 
   # Publie les .zip sur une page de telechargement directe.
   release:
@@ -112,7 +129,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --repo "${{ github.repository }}" --cleanup-tag -y || true
-          gh release create latest dist/*.zip --repo "${{ github.repository }}" \
+          gh release create latest dist/*.zip dist/install-mac.sh --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Mechant Master - dernier build" \
-            --notes "Telechargez le zip de votre systeme, decompressez-le, puis copiez Mechant Master.vst3 (le dossier entier) dans votre dossier VST3 (macOS : ~/Library/Audio/Plug-Ins/VST3). Sur macOS, si le plugin est bloque : xattr -dr com.apple.quarantine \"Mechant Master.vst3\"."
+            --notes "macOS : dans le Terminal, curl -fsSL https://github.com/${{ github.repository }}/releases/download/latest/install-mac.sh | bash (telecharge, installe dans ~/Library/Audio/Plug-Ins/VST3, retire la quarantaine et verifie la signature). Windows : copiez Mechant Master.vst3 dans C:\\Program Files\\Common Files\\VST3."
