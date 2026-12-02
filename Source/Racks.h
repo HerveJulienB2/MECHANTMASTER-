@@ -130,7 +130,7 @@ private:
         bool moved = false;
         for (int i = 0; i < 11; ++i)
         {
-            if (c[i] == t[i]) continue;
+            if (juce::exactlyEqual (c[i], t[i])) continue;
             const bool logScale = (i == 0 || i == 1 || i == 3 || i == 5 || i == 6 || i == 8 || i == 9);
             float v = logScale ? std::exp (std::log (t[i]) + (std::log (c[i]) - std::log (t[i])) * k)
                                : t[i] + (c[i] - t[i]) * k;
@@ -459,21 +459,9 @@ public:
 
     bool isActive() const { return enabled.on() || onSm.isSmoothing(); }
 
-private:
-    static BiquadCoeffs lowPassCoeffs (double fs, double f)
-    {
-        const double w = 2.0 * BiquadCoeffs::pi * std::min (f, fs * 0.45) / fs;
-        const double alpha = std::sin (w) / (2.0 * 0.7071);
-        const double c = std::cos (w);
-        BiquadCoeffs k;
-        const double a0 = 1 + alpha;
-        k.b0 = (1 - c) / 2 / a0; k.b1 = (1 - c) / a0; k.b2 = (1 - c) / 2 / a0;
-        k.a1 = -2 * c / a0; k.a2 = (1 - alpha) / a0;
-        return k;
-    }
-
     // Courbes de transfert. b = biais (asymetrie, harmoniques paires).
-    float shape (int m, float x, float b, int ch) noexcept
+    // Version sans etat (le CRUSHER n'y fait que quantifier) : sert aussi a l'affichage.
+    static float curve (int m, float x, float b) noexcept
     {
         switch (m)
         {
@@ -503,13 +491,10 @@ private:
                 const float xb = 1.6f * x + 0.4f * b;
                 return std::tanh (xb * xb * xb * 0.15f + xb) * 0.9f - std::tanh (0.4f * b) * 0.9f;
             }
-            case 5: // CRUSHER : saturation + reduction d'echantillonnage et de resolution
+            case 5: // CRUSHER (affichage : quantification seule)
             {
-                const float y = std::tanh (2.0f * x);
-                if (ch == 0 && ++crushCount >= 1 + (int) (b * 14.0f * (osFactor / 2))) crushCount = 0;
-                if (crushCount == 0) crushHold[ch] = y;
                 const float steps = 4.0f + (1.0f - b) * 60.0f;
-                return std::round (crushHold[ch] * steps) / steps;
+                return std::round (std::tanh (2.0f * x) * steps) / steps;
             }
             case 6: // FUZZ : ecretage quasi carre, mais derivable (les harmoniques tres hautes chutent vite,
                     // donc pas de repliement metallique parasite)
@@ -523,6 +508,31 @@ private:
                 return y * 0.9f;
             }
         }
+    }
+
+
+private:
+    static BiquadCoeffs lowPassCoeffs (double fs, double f)
+    {
+        const double w = 2.0 * BiquadCoeffs::pi * std::min (f, fs * 0.45) / fs;
+        const double alpha = std::sin (w) / (2.0 * 0.7071);
+        const double c = std::cos (w);
+        BiquadCoeffs k;
+        const double a0 = 1 + alpha;
+        k.b0 = (1 - c) / 2 / a0; k.b1 = (1 - c) / a0; k.b2 = (1 - c) / 2 / a0;
+        k.a1 = -2 * c / a0; k.a2 = (1 - alpha) / a0;
+        return k;
+    }
+
+    float shape (int m, float x, float b, int ch) noexcept
+    {
+        if (m != 5) return curve (m, x, b);
+        // CRUSHER : saturation + reduction d'echantillonnage et de resolution
+        const float y = std::tanh (2.0f * x);
+        if (ch == 0 && ++crushCount >= 1 + (int) (b * 14.0f * (osFactor / 2))) crushCount = 0;
+        if (crushCount == 0) crushHold[ch] = y;
+        const float steps = 4.0f + (1.0f - b) * 60.0f;
+        return std::round (crushHold[ch] * steps) / steps;
     }
 
     P mode, amount, tone, bias, mix, trim, lowCut, hiCut, thump, punish, enabled;

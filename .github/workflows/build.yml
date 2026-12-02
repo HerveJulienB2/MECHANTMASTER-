@@ -1,0 +1,118 @@
+name: Build VST3
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+          - os: ubuntu-latest
+            name: Linux
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependances Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libfreetype-dev \
+            libfontconfig1-dev libgl1-mesa-dev xvfb
+
+      - name: Configurer
+        shell: bash
+        run: |
+          EXTRA=""
+          if [ "$RUNNER_OS" = "macOS" ]; then EXTRA='-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'; fi
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCOPY_AFTER_BUILD=OFF -DBUILD_TESTS=ON "$EXTRA"
+
+      - name: Compiler
+        run: cmake --build build --config Release --parallel
+
+      # mesures du moteur audio : transparence, repliement, sonie EBU, auto-gain, stabilite
+      - name: Tests du moteur audio
+        shell: bash
+        run: |
+          BIN=$(find build/MechantDspTest_artefacts -type f \( -name MechantDspTest -o -name MechantDspTest.exe \) | head -n 1)
+          "$BIN"
+
+      # validation du plugin par pluginval (Tracktion), niveau de rigueur 10
+      - name: pluginval
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+            unzip -q pluginval.zip
+            PV=pluginval.app/Contents/MacOS/pluginval
+            RUN=""
+          else
+            curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+            unzip -q pluginval.zip
+            PV=./pluginval
+            RUN="xvfb-run -a"
+          fi
+          $RUN $PV --strictness-level 10 --validate-in-process --timeout-ms 600000 "build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3"
+
+      - name: Signature ad hoc (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --deep -s - "build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3"
+
+      - name: Archive du plugin (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd build/MechantMaster_artefacts/Release/VST3
+          ditto -c -k --keepParent "Mechant Master.vst3" "$GITHUB_WORKSPACE/MechantMaster-macOS.zip"
+
+      - name: Archive du plugin (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "build/MechantMaster_artefacts/Release/VST3/Mechant Master.vst3" -DestinationPath MechantMaster-Windows.zip
+
+      - name: Archive du plugin (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cd build/MechantMaster_artefacts/Release/VST3
+          zip -qr "$GITHUB_WORKSPACE/MechantMaster-Linux.zip" "Mechant Master.vst3"
+
+      - name: Publier l'artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MechantMaster-${{ matrix.name }}
+          path: MechantMaster-${{ matrix.name }}.zip
+
+  # Publie les .zip sur une page de telechargement directe.
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Creer la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --repo "${{ github.repository }}" --cleanup-tag -y || true
+          gh release create latest dist/*.zip --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Mechant Master - dernier build" \
+            --notes "Telechargez le zip de votre systeme, decompressez-le, puis copiez Mechant Master.vst3 (le dossier entier) dans votre dossier VST3 (macOS : ~/Library/Audio/Plug-Ins/VST3). Sur macOS, si le plugin est bloque : xattr -dr com.apple.quarantine \"Mechant Master.vst3\"."

@@ -156,6 +156,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     t.ppqAtBlockStart = internalPpq;
     internalPpq += n / t.samplesPerBeat;
     ppqForUi.store (t.ppqAtBlockStart, std::memory_order_relaxed);
+    bpmForUi.store (t.bpm, std::memory_order_relaxed);
 
     // gain d'entree
     inSm.setTargetValue (dbToGain (inGain.get()));

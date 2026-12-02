@@ -1,0 +1,4 @@
+Polices embarquees dans le plugin, toutes sous licence SIL Open Font License 1.1 :
+- Archivo et Archivo Narrow (Omnibus-Type)
+- IBM Plex Mono (IBM)
+Texte de la licence : https://openfontlicense.org

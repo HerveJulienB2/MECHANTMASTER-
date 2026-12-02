@@ -65,6 +65,7 @@ public:
     std::atomic<float> inRms[2] {}, outRms[2] {}, inPeak[2] {}, outPeak[2] {};
     std::atomic<double> sampleRateForUi { 44100.0 };
     std::atomic<double> ppqForUi { 0.0 };
+    std::atomic<double> bpmForUi { 120.0 };
     std::atomic<bool> sidechainConnected { false };
     ScopeRing scope, scopeL, scopeR;
 

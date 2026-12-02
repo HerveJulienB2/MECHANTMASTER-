@@ -39,6 +39,24 @@ set(MF_SOURCES
 
 target_sources(MechantMaster PRIVATE ${MF_SOURCES})
 
+# potards (filmstrips), matieres et polices embarques
+juce_add_binary_data(MechantAssets SOURCES
+    Assets/knob_cap.png
+    Assets/knob_grey.png
+    Assets/knob_metal.png
+    Assets/tex_panel.png
+    Assets/tex_brushed.png
+    Assets/tex_dark.png
+    Assets/fonts/Archivo-600.ttf
+    Assets/fonts/Archivo-600i.ttf
+    Assets/fonts/Archivo-700.ttf
+    Assets/fonts/Archivo-800.ttf
+    Assets/fonts/Archivo-800x.ttf
+    Assets/fonts/ArchivoNarrow-700.ttf
+    Assets/fonts/IBMPlexMono-500.ttf
+    Assets/fonts/IBMPlexMono-600.ttf)
+set_target_properties(MechantAssets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_compile_definitions(MechantMaster PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
@@ -47,6 +65,7 @@ target_compile_definitions(MechantMaster PUBLIC
 
 target_link_libraries(MechantMaster
     PRIVATE
+        MechantAssets
         juce::juce_audio_processors
         juce::juce_dsp
         juce::juce_gui_basics
@@ -61,6 +80,15 @@ if(BUILD_TESTS)
     juce_add_console_app(MechantDspTest PRODUCT_NAME "MechantDspTest")
     target_sources(MechantDspTest PRIVATE Tests/DspTest.cpp ${MF_SOURCES})
     target_compile_definitions(MechantDspTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="Mechant Master")
-    target_link_libraries(MechantDspTest PRIVATE juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics
+    target_link_libraries(MechantDspTest PRIVATE MechantAssets juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics
+        juce::juce_recommended_config_flags)
+endif()
+
+# Capture de l'interface en PNG, sans hote (developpement)
+if(BUILD_SNAPSHOT)
+    juce_add_console_app(MechantSnapshot PRODUCT_NAME "MechantSnapshot")
+    target_sources(MechantSnapshot PRIVATE Tests/Snapshot.cpp ${MF_SOURCES})
+    target_compile_definitions(MechantSnapshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="Mechant Master")
+    target_link_libraries(MechantSnapshot PRIVATE MechantAssets juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics
         juce::juce_recommended_config_flags)
 endif()
