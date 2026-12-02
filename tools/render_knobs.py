@@ -175,6 +175,10 @@ def render(kind):
         s = soft_shadow(pf + nf * 0.002, 3.0)
         a = ao(pf, nf)
         floorShadow[onFloor] = np.clip((1 - s) * 0.38 + (1 - a) * 0.6, 0, 0.75)
+        # l'ombre s'eteint avant le bord de l'image : aucun coin carre visible sur le panneau
+        rr = np.hypot(pf[:, 0], pf[:, 2])
+        t = np.clip((0.94 * VIEW - rr) / (0.3 * VIEW), 0, 1)
+        floorShadow[onFloor] *= t * t * (3 - 2 * t)
     from PIL import ImageFilter
     fsImg = Image.fromarray((floorShadow.reshape(fh, fw) * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(SS * 1.6))
     floorShadow = np.asarray(fsImg, dtype=np.float64).reshape(-1) / 255.0
