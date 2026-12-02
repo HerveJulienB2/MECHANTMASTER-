@@ -7,11 +7,11 @@
 namespace Params
 {
     // Les cinq racks, dans leur ordre par defaut.
-    enum Rack { eq = 0, comp, duck, drive, glitch, glue, numRacks };
+    enum Rack { eq = 0, comp, duck, drive, glitch, glue, space, numRacks };
 
     inline const char* rackKey (int r)
     {
-        static const char* keys[] = { "eq", "comp", "duck", "drive", "glitch", "glue" };
+        static const char* keys[] = { "eq", "comp", "duck", "drive", "glitch", "glue", "space" };
         return keys[juce::jlimit (0, numRacks - 1, r)];
     }
 
@@ -111,9 +111,6 @@ namespace Params
         // --- Entree / sortie -------------------------------------------------
         addDb  ("in_gain",  "Input Gain", -24.0f, 24.0f, 0.0f);
         addDb  ("out_gain", "Output Gain", -24.0f, 12.0f, 0.0f);
-        addFloat ("width", "Stereo Width", NormalisableRange<float> (0.0f, 2.0f, 0.01f), 1.0f,
-                  [] (float v, int) { return String (roundToInt (v * 100.0f)) + " %"; },
-                  [] (const String& t) { return t.getFloatValue() / 100.0f; });
         addBool ("clip_on", "Clipper", true);
         addDb  ("ceiling",  "Ceiling", -12.0f, 0.0f, -0.3f);
 
@@ -190,6 +187,22 @@ namespace Params
         addPct ("glue_damp", "Glue Damp", 0.4f);
         addPct ("glue_duck", "Glue Duck", 0.5f);
         addBool ("glue_freeze", "Glue Freeze", false);
+
+        // --- Rack 7 : space (image stereo, basses mono) ---------------------------
+        addBool ("space_on", "Space On", true);
+        addBool ("space_monobass", "Space Mono Bass", true);
+        addHz  ("space_monofreq", "Space Mono Below", 40.0f, 400.0f, 120.0f);
+        addFloat ("space_width", "Space Width", NormalisableRange<float> (0.0f, 2.0f, 0.01f), 1.0f,
+                  [] (float v, int) { return String (roundToInt (v * 100.0f)) + " %"; },
+                  [] (const String& t) { return t.getFloatValue() / 100.0f; });
+        addDb  ("space_sideair", "Space Side Air", -6.0f, 9.0f, 0.0f);
+        addHz  ("space_airfreq", "Space Air Freq", 2000.0f, 16000.0f, 6000.0f);
+        addPct ("space_depth", "Space Depth", 0.0f);
+        addFloat ("space_balance", "Space Balance", NormalisableRange<float> (-1.0f, 1.0f, 0.01f), 0.0f,
+                  [] (float v, int) { return std::abs (v) < 0.005f ? String ("C") : (v < 0 ? "L" : "R") + String (roundToInt (std::abs (v) * 100.0f)); },
+                  [] (const String& t) { return t.startsWithIgnoreCase ("L") ? -t.substring (1).getFloatValue() / 100.0f
+                                                 : t.startsWithIgnoreCase ("R") ? t.substring (1).getFloatValue() / 100.0f : 0.0f; });
+        addBool ("space_monocheck", "Space Mono Check", false);
 
         // --- Mesure ---------------------------------------------------------------
         addChoice ("lufs_target", "LUFS Target", lufsTargetNames, 1);

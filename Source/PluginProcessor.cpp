@@ -10,15 +10,14 @@ MechantProcessor::MechantProcessor()
                           .withInput  ("Sidechain", AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, "MECHANT", Params::createLayout()),
       eqRack (apvts), compRack (apvts), duckRack (apvts), driveRack (apvts), glitchRack (apvts),
-      glueRack (apvts),
-      order (pack ({ Params::eq, Params::comp, Params::duck, Params::drive, Params::glitch, Params::glue }))
+      glueRack (apvts), spaceRack (apvts),
+      order (pack ({ Params::eq, Params::comp, Params::duck, Params::drive, Params::glitch, Params::glue, Params::space }))
 {
     for (int r = 0; r < Params::numRacks; ++r)
         rackOnParam[r].bind (apvts, Params::onId (r));
 
     inGain.bind (apvts, "in_gain");
     outGain.bind (apvts, "out_gain");
-    width.bind (apvts, "width");
     clipOn.bind (apvts, "clip_on");
     ceiling.bind (apvts, "ceiling");
 }
@@ -50,6 +49,7 @@ void MechantProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     driveRack.prepare (sampleRate, samplesPerBlock);
     glitchRack.prepare (sampleRate, samplesPerBlock);
     glueRack.prepare (sampleRate);
+    spaceRack.prepare (sampleRate);
     loudness.prepare (sampleRate);
 
     for (int r = 0; r < Params::numRacks; ++r)
@@ -60,7 +60,6 @@ void MechantProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     inSm.reset (sampleRate, 0.05);     inSm.setCurrentAndTargetValue (dbToGain (inGain.get()));
     outSm.reset (sampleRate, 0.05);    outSm.setCurrentAndTargetValue (dbToGain (outGain.get()));
-    widthSm.reset (sampleRate, 0.05);  widthSm.setCurrentAndTargetValue (width.get());
 
     setLatencySamples (roundToInt (driveRack.latency()));
 }
@@ -190,6 +189,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             case Params::duck:   duckRack.process (main, n, t, sc); break;
             case Params::glitch: glitchRack.process (main, n, t); break;
             case Params::glue:   glueRack.process (main, n); break;
+            case Params::space:  spaceRack.process (main, n); break;
             default: break;
         }
 
@@ -205,8 +205,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             }
     }
 
-    // section de sortie : largeur stereo, gain, ecreteur doux
-    widthSm.setTargetValue (width.get());
+    // section de sortie : gain, ecreteur doux
     outSm.setTargetValue (dbToGain (outGain.get()));
     const bool clip = clipOn.on();
     const float c = dbToGain (ceiling.get());
@@ -216,11 +215,8 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
     for (int i = 0; i < n; ++i)
     {
-        const float w = widthSm.getNextValue();
         const float g = outSm.getNextValue();
-        const float m = 0.5f * (L[i] + R[i]);
-        const float s = 0.5f * (L[i] - R[i]) * w;
-        float l = (m + s) * g, r = (m - s) * g;
+        float l = L[i] * g, r = R[i] * g;
 
         if (clip)
         {
@@ -236,7 +232,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         }
         L[i] = l;
         R[i] = r;
-        if ((i & 1) == 0) scope.push (0.5f * (l + r));
+        if ((i & 1) == 0) { scope.push (0.5f * (l + r)); scopeL.push (l); scopeR.push (r); }
     }
 
     measure (main, n, outRms, outPeak);
