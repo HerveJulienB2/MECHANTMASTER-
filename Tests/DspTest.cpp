@@ -10,14 +10,34 @@ static void setParam (MechantProcessor& p, const String& id, float v)
     prm->setValueNotifyingHost (prm->convertTo0to1 (v));
 }
 
+static bool loudnessTest (double fs)
+{
+    // EBU Tech 3341 : sinus 1 kHz a -23 dBFS sur les deux voies -> -23,0 LUFS (+/- 0,1)
+    LoudnessMeter m;
+    m.prepare (fs);
+    const float a = std::pow (10.0f, -23.0f / 20.0f);
+    std::vector<float> L (512), R (512);
+    long n = 0;
+    for (int b = 0; b < (int) (fs * 20 / 512); ++b)
+    {
+        for (int i = 0; i < 512; ++i, ++n)
+            L[(size_t) i] = R[(size_t) i] = a * (float) std::sin (2.0 * 3.141592653589793 * 1000.0 * (double) n / fs);
+        m.process (L.data(), R.data(), 512);
+    }
+    std::printf ("LUFS @%.0f Hz : M %.2f  S %.2f  I %.2f  LRA %.2f  TP %.2f dBTP\n", fs,
+                 m.momentary.load(), m.shortTerm.load(), m.integrated.load(), m.lra.load(), m.truePeakDb.load());
+    return std::abs (m.integrated.load() + 23.0f) < 0.1f;
+}
+
 int main()
 {
     ScopedJuceInitialiser_GUI init;
+    const bool lufsOk = loudnessTest (48000.0) && loudnessTest (44100.0);
     MechantProcessor p;
     p.setPlayConfigDetails (2, 2, 48000.0, 512);
     p.prepareToPlay (48000.0, 512);
 
-    for (auto id : { "eq_on", "comp_on", "duck_on", "drive_on", "glitch_on" }) setParam (p, id, 1.0f);
+    for (auto id : { "eq_on", "comp_on", "duck_on", "drive_on", "glitch_on", "glue_on" }) setParam (p, id, 1.0f);
     setParam (p, "eq_low_g", 4.0f); setParam (p, "eq_air_g", 4.0f); setParam (p, "eq_hpf", 30.0f);
     setParam (p, "comp_thresh", -24.0f); setParam (p, "comp_ratio", 4.0f);
     setParam (p, "glitch_prob", 0.8f); setParam (p, "glitch_ring", 0.3f); setParam (p, "glitch_crush", 0.3f);
@@ -65,10 +85,11 @@ int main()
         maxOut = std::max (maxOut, modeMax);
     }
     // reordonnancement en cours de lecture
-    p.setOrder ({ 4, 3, 2, 1, 0 });
+    p.setOrder ({ 5, 4, 3, 2, 1, 0 });
     AudioBuffer<float> buf (2, 512); MidiBuffer midi; buf.clear(); p.processBlock (buf, midi);
 
     std::printf ("peak %.3f rms %.4f latency %d %s\n", maxOut, std::sqrt (sum / (double) count), p.getLatencySamples(),
                  bad ? "NaN/INF DETECTED" : "ok");
-    return bad || maxOut > 1.0f ? 1 : 0;
+    std::printf ("output I %.1f LUFS, grains %.0f, LUFS test %s\n", p.loudness.integrated.load(), p.glueRack.activeGrains.load(), lufsOk ? "ok" : "FAILED");
+    return bad || maxOut > 1.0f || ! lufsOk ? 1 : 0;
 }

@@ -10,7 +10,8 @@ MechantProcessor::MechantProcessor()
                           .withInput  ("Sidechain", AudioChannelSet::stereo(), false)),
       apvts (*this, nullptr, "MECHANT", Params::createLayout()),
       eqRack (apvts), compRack (apvts), duckRack (apvts), driveRack (apvts), glitchRack (apvts),
-      order (pack ({ Params::eq, Params::comp, Params::duck, Params::drive, Params::glitch }))
+      glueRack (apvts),
+      order (pack ({ Params::eq, Params::comp, Params::duck, Params::drive, Params::glitch, Params::glue }))
 {
     for (int r = 0; r < Params::numRacks; ++r)
         rackOnParam[r].bind (apvts, Params::onId (r));
@@ -48,6 +49,8 @@ void MechantProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     duckRack.prepare (sampleRate);
     driveRack.prepare (sampleRate, samplesPerBlock);
     glitchRack.prepare (sampleRate, samplesPerBlock);
+    glueRack.prepare (sampleRate);
+    loudness.prepare (sampleRate);
 
     for (int r = 0; r < Params::numRacks; ++r)
     {
@@ -171,6 +174,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             if (r == Params::comp) compRack.gainReduction.store (0.0f);
             if (r == Params::duck) duckRack.currentGain.store (1.0f);
             if (r == Params::glitch) glitchRack.activity.store (0.0f);
+            if (r == Params::glue) glueRack.activeGrains.store (0.0f);
             continue;
         }
 
@@ -185,6 +189,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             case Params::comp:   compRack.process (main, n); break;
             case Params::duck:   duckRack.process (main, n, t, sc); break;
             case Params::glitch: glitchRack.process (main, n, t); break;
+            case Params::glue:   glueRack.process (main, n); break;
             default: break;
         }
 
@@ -235,6 +240,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
     }
 
     measure (main, n, outRms, outPeak);
+    loudness.process (main.getReadPointer (0), main.getReadPointer (1), n);
 }
 
 void MechantProcessor::getStateInformation (MemoryBlock& destData)

@@ -7,11 +7,11 @@
 namespace Params
 {
     // Les cinq racks, dans leur ordre par defaut.
-    enum Rack { eq = 0, comp, duck, drive, glitch, numRacks };
+    enum Rack { eq = 0, comp, duck, drive, glitch, glue, numRacks };
 
     inline const char* rackKey (int r)
     {
-        static const char* keys[] = { "eq", "comp", "duck", "drive", "glitch" };
+        static const char* keys[] = { "eq", "comp", "duck", "drive", "glitch", "glue" };
         return keys[juce::jlimit (0, numRacks - 1, r)];
     }
 
@@ -24,6 +24,10 @@ namespace Params
     inline const juce::StringArray duckRateNames    { "1/16", "1/8", "1/4", "1/2", "1 BAR" };
     inline const juce::StringArray driveModeNames   { "IRON", "TAPE", "CONSOLE", "TRIODE", "PENTODE", "CRUSHER", "FUZZ", "FOLD" };
     inline const juce::StringArray glitchDivNames   { "1/32", "1/16", "1/8", "1/4" };
+    inline const juce::StringArray gluePitchNames   { "-12", "-5", "0", "+7", "+12" };
+    inline const juce::StringArray lufsTargetNames  { "-6 LOUD", "-9 CLUB", "-14 STREAM", "-23 BROADCAST" };
+    inline float gluePitchSemis (int i) { static const float v[] = { -12.0f, -5.0f, 0.0f, 7.0f, 12.0f }; return v[juce::jlimit (0, 4, i)]; }
+    inline float lufsTarget (int i)     { static const float v[] = { -6.0f, -9.0f, -14.0f, -23.0f }; return v[juce::jlimit (0, 3, i)]; }
 
     inline float compRatio (int i)   { static const float v[] = { 1.5f, 2.0f, 4.0f, 10.0f, 30.0f }; return v[juce::jlimit (0, 4, i)]; }
     inline float compAttackMs (int i){ static const float v[] = { 0.1f, 0.3f, 1.0f, 3.0f, 10.0f, 30.0f }; return v[juce::jlimit (0, 5, i)]; }
@@ -172,6 +176,23 @@ namespace Params
         addHz  ("glitch_ringf", "Glitch Ring Freq", 20.0f, 3000.0f, 220.0f);
         addPct ("glitch_crush", "Glitch Crush", 0.0f);
         addPct ("glitch_mix", "Glitch Mix", 1.0f);
+
+        // --- Rack 6 : glue (grains + reverberation) ------------------------------
+        addBool ("glue_on", "Glue On", false);
+        addPct ("glue_blend", "Glue Blend", 0.18f);
+        addMs  ("glue_grain", "Glue Grain Size", 10.0f, 400.0f, 80.0f);
+        addPct ("glue_density", "Glue Density", 0.4f);
+        addPct ("glue_spray", "Glue Spray", 0.3f);
+        addChoice ("glue_pitch", "Glue Pitch", gluePitchNames, 2);
+        addPct ("glue_size", "Glue Size", 0.7f);
+        addFloat ("glue_decay", "Glue Decay", logRange (0.3f, 12.0f), 2.4f,
+                  [] (float v, int) { return String (v, 1) + " s"; }, [] (const String& t) { return t.getFloatValue(); });
+        addPct ("glue_damp", "Glue Damp", 0.4f);
+        addPct ("glue_duck", "Glue Duck", 0.5f);
+        addBool ("glue_freeze", "Glue Freeze", false);
+
+        // --- Mesure ---------------------------------------------------------------
+        addChoice ("lufs_target", "LUFS Target", lufsTargetNames, 1);
 
         return layout;
     }

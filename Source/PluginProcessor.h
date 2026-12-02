@@ -5,6 +5,8 @@
 #include <atomic>
 #include "Parameters.h"
 #include "Racks.h"
+#include "Glue.h"
+#include "Loudness.h"
 
 // Petit tampon circulaire sans verrou : le thread audio ecrit, l'interface lit.
 struct ScopeRing
@@ -68,6 +70,8 @@ public:
     DuckRack duckRack;
     DriveRack driveRack;
     GlitchRack glitchRack;
+    GlueRack glueRack;
+    LoudnessMeter loudness;
 
 private:
     static std::uint32_t pack (const std::array<int, Params::numRacks>& o) noexcept;
