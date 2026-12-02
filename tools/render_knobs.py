@@ -13,11 +13,11 @@ from PIL import Image
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "Assets"
 FRAMES = 64
-W, H_PX = 128, 144          # taille finale d'une image
+W, H_PX = 128, 128          # taille finale d'une image
 SS = 3                      # sur-echantillonnage
-ELEV = math.radians(36)     # angle de vue au-dessus de l'horizon
+ELEV = math.radians(90)     # vue de dessus
 KH = 1.4                   # hauteur du potard (rayon = 1)
-VIEW = 1.75                 # demi-largeur visible en unites monde
+VIEW = 1.5                 # demi-largeur visible en unites monde
 
 def norm(v):
     return v / np.linalg.norm(v, axis=-1, keepdims=True)
@@ -36,14 +36,14 @@ class Knob:
     def body_radius(self, p):
         th = np.arctan2(p[:, 0], p[:, 2])
         rib = 0.5 + 0.5 * np.cos(self.ribs * th)
-        taper = 1.0 - 0.05 * np.clip(p[:, 1] / KH, 0, 1)
+        taper = 1.0 - 0.09 * np.clip(p[:, 1] / KH, 0, 1)
         # les stries s'arretent un peu sous l'arete du dessus
         fade = np.clip((KH - 0.1 - p[:, 1]) / 0.12, 0, 1)
         return taper - self.ribDepth * rib ** 2 * fade
 
     def sdf(self, p):
         r = self.body_radius(p)
-        body = sd_round_cyl(p, 1.0, 0.0, KH, 0.09)
+        body = sd_round_cyl(p, 1.0, 0.0, KH, 0.14)
         rxz = np.sqrt(p[:, 0] ** 2 + p[:, 2] ** 2)
         w = np.clip((rxz - 0.8) / 0.15, 0, 1)
         body = body + (1.0 - r) * w * w * (3 - 2 * w)
@@ -64,7 +64,7 @@ def env(r):
     soft = np.exp(-((r[:, 0] + 0.55) ** 2 * 6 + (r[:, 1] - 0.7) ** 2 * 5 + (r[:, 2] - 0.35) ** 2 * 3)) * 2.6
     strip = np.exp(-((r[:, 0] - 0.85) ** 2 * 30 + (r[:, 1] - 0.25) ** 2 * 2)) * 1.1
     # grande boite a lumiere au-dessus, legerement derriere : reflet satine sur les dessus
-    back = np.exp(-((r[:, 0] + 0.15) ** 2 * 2.2 + (r[:, 1] - 0.62) ** 2 * 9 + (r[:, 2] + 0.78) ** 2 * 5)) * 1.8
+    back = np.exp(-((r[:, 0] + 0.35) ** 2 * 3 + (r[:, 1] - 0.85) ** 2 * 4 + (r[:, 2] + 0.35) ** 2 * 3)) * 1.2
     floor = np.where(up < 0, 0.06 + 0.1 * (1 + up), 0)
     v = np.where(up < 0, floor, sky) + soft + strip + back
     return v
@@ -79,8 +79,8 @@ def render(kind):
     right = np.array([1.0, 0, 0])
     upc = np.cross(right, d)
     upc = upc / np.linalg.norm(upc)
-    centre = np.array([0.0, KH * 0.45, 0.0])
-    o = centre[None, :] + X.reshape(-1, 1) * right + (Y.reshape(-1, 1) + 0.05) * upc - d * 8
+    centre = np.array([0.08, KH * 0.45, 0.08])
+    o = centre[None, :] + X.reshape(-1, 1) * right + Y.reshape(-1, 1) * upc - d * 8
     dirs = np.broadcast_to(d, o.shape).copy()
 
     t = np.zeros(len(o))
@@ -106,7 +106,7 @@ def render(kind):
         return norm(g)
     n = grad(lambda q: k.sdf(q)[0])
 
-    L = norm(np.array([-0.35, 0.93, 0.28]))
+    L = norm(np.array([-0.32, 0.9, -0.28]))
     # ombre douce vers la lumiere
     def soft_shadow(pos, kk=10.0):
         res = np.ones(len(pos)); tt = np.full(len(pos), 0.02)
@@ -160,7 +160,7 @@ def render(kind):
         col += (envr * 0.06)[:, None]
         if kind == "cap":
             black = np.array([0.018, 0.019, 0.021])
-            fc = fres(0.05)
+            fc = fres(0.06)
             capc = black * (0.3 + ndl * sh)[:, None] + (envr * fc * 0.9 + ndh ** 180 * sh * 3.0)[:, None]
             col = np.where(isCap[:, None], capc, col)
 
@@ -172,9 +172,9 @@ def render(kind):
     if onFloor.any():
         pf = p[onFloor]
         nf = np.tile(np.array([0, 1.0, 0]), (len(pf), 1))
-        s = soft_shadow(pf + nf * 0.002, 6.0)
+        s = soft_shadow(pf + nf * 0.002, 3.0)
         a = ao(pf, nf)
-        floorShadow[onFloor] = np.clip((1 - s) * 0.45 + (1 - a) * 0.55, 0, 0.8)
+        floorShadow[onFloor] = np.clip((1 - s) * 0.38 + (1 - a) * 0.6, 0, 0.75)
     from PIL import ImageFilter
     fsImg = Image.fromarray((floorShadow.reshape(fh, fw) * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(SS * 1.6))
     floorShadow = np.asarray(fsImg, dtype=np.float64).reshape(-1) / 255.0
