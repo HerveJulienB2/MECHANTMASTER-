@@ -8,6 +8,7 @@
 #include "Glue.h"
 #include "Loudness.h"
 #include "Space.h"
+#include "Analog.h"
 
 // Petit tampon circulaire sans verrou : le thread audio ecrit, l'interface lit.
 struct ScopeRing
@@ -75,6 +76,7 @@ public:
     GlueRack glueRack;
     SpaceRack spaceRack;
     LoudnessMeter loudness;
+    AutoGain rackAg[Params::numRacks], globalAg;
 
 private:
     static std::uint32_t pack (const std::array<int, Params::numRacks>& o) noexcept;
@@ -85,8 +87,10 @@ private:
     juce::AudioBuffer<float> dryScratch;
     juce::SmoothedValue<float> rackOn[Params::numRacks];
     P rackOnParam[Params::numRacks];
-    P inGain, outGain, clipOn, ceiling;
-    juce::SmoothedValue<float> inSm, outSm;
+    P inGain, outGain, clipOn, ceiling, analogOn, analogModel, analogDrive, autoGainAmt;
+    P rackAuto[Params::numRacks];
+    juce::SmoothedValue<float> inSm;
+    OutputStage outStage;
     double internalPpq = 0.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MechantProcessor)

@@ -25,6 +25,9 @@ namespace Params
     inline const juce::StringArray driveModeNames   { "IRON", "TAPE", "CONSOLE", "TRIODE", "PENTODE", "CRUSHER", "FUZZ", "FOLD" };
     inline const juce::StringArray glitchDivNames   { "1/32", "1/16", "1/8", "1/4" };
     inline const juce::StringArray gluePitchNames   { "-12", "-5", "0", "+7", "+12" };
+    inline const juce::StringArray analogModelNames { "CLASS A", "VCA", "TAPE" };
+    inline bool hasAutoGain (int r) { return r != duck; }
+    inline juce::String autoId (int r) { return juce::String (rackKey (r)) + "_auto"; }
     inline const juce::StringArray lufsTargetNames  { "-6 LOUD", "-9 CLUB", "-14 STREAM", "-23 BROADCAST" };
     inline float gluePitchSemis (int i) { static const float v[] = { -12.0f, -5.0f, 0.0f, 7.0f, 12.0f }; return v[juce::jlimit (0, 4, i)]; }
     inline float lufsTarget (int i)     { static const float v[] = { -6.0f, -9.0f, -14.0f, -23.0f }; return v[juce::jlimit (0, 3, i)]; }
@@ -113,6 +116,13 @@ namespace Params
         addDb  ("out_gain", "Output Gain", -24.0f, 12.0f, 0.0f);
         addBool ("clip_on", "Clipper", true);
         addDb  ("ceiling",  "Ceiling", -12.0f, 0.0f, -0.3f);
+        addBool ("analog_on", "Analog", true);
+        addChoice ("analog_model", "Analog Model", analogModelNames, 0);
+        addDb  ("analog_drive", "Analog Drive", 0.0f, 18.0f, 4.0f);
+        addPct ("autogain", "Auto Gain", 0.0f);
+        for (int r = 0; r < numRacks; ++r)
+            if (hasAutoGain (r))
+                addBool (autoId (r), String (rackKey (r)).toUpperCase() + " Auto Gain", false);
 
         // --- Rack 1 : EQ de console -------------------------------------------
         addBool ("eq_on", "EQ On", true);

@@ -23,6 +23,7 @@ public:
             lines[i].assign ((size_t) (maxLineSeconds * fs) + 4, 0.0f);
         preL.assign ((size_t) (0.05 * fs) + 4, 0.0f);
         preR.assign ((size_t) (0.05 * fs) + 4, 0.0f);
+        blendSm.reset (fs, 0.08); blendSm.setCurrentAndTargetValue (blend.get());
         reset();
     }
 
@@ -48,7 +49,7 @@ public:
 
     void process (juce::AudioBuffer<float>& buf, int n)
     {
-        const float bl = blend.get();
+        blendSm.setTargetValue (blend.get());
         const int grainLen = std::max (32, (int) (grain.get() * 0.001f * (float) fs));
         const float dens = density.get();
         const float spr = spray.get();
@@ -175,6 +176,7 @@ public:
             const float norm = juce::jlimit (0.0f, 1.0f, (gainToDb (env) + 36.0f) / 30.0f);
             const float dg = 1.0f - dk * 0.85f * norm;
 
+            const float bl = blendSm.getNextValue();
             wL *= dg * bl;
             wR *= dg * bl;
             L[i] = inL * (1.0f - 0.35f * bl) + wL;
@@ -235,6 +237,7 @@ private:
 
     P blend, grain, density, spray, pitch, size, decay, damp, duck, freeze;
     juce::AudioBuffer<float> hist;
+    juce::SmoothedValue<float> blendSm;
     Grain grains[maxGrains];
     std::vector<float> lines[numLines];
     int linePos[numLines] {};

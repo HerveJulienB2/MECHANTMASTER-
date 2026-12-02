@@ -17,6 +17,24 @@ struct TransportInfo
     double bpm             = 120.0;
 };
 
+// Sur-echantillonnage x8 a phase lineaire (trois etages FIR demi-bande equiripple).
+// Bande passante plate jusqu'a 0,45 fs (19,8 kHz a 44,1 kHz), rejection 90 dB : les non-linearites
+// ne replient rien d'audible et l'aigu n'est pas colore.
+// Chaque sur-echantillonneur a une latence fractionnaire ; le plugin en enchaine toujours deux
+// (saturation et sortie) dont les fractions se completent : la latence totale est entiere. On n'utilise
+// surtout pas la latence "entiere" de JUCE, qui ajoute un passe-tout (phase non lineaire dans l'aigu).
+// w3 regle la largeur de transition du dernier etage : la saturation (0,20 -> 72,75 ech.) et la
+// sortie (0,22 -> 72,25 ech.) totalisent exactement 145 echantillons.
+inline void setupOversampler (juce::dsp::Oversampling<float>& os, float w3)
+{
+    using OS = juce::dsp::Oversampling<float>;
+    os.addOversamplingStage (OS::filterHalfBandFIREquiripple, 0.05f, -90.0f, 0.05f, -90.0f);
+    os.addOversamplingStage (OS::filterHalfBandFIREquiripple, 0.12f, -80.0f, 0.12f, -80.0f);
+    os.addOversamplingStage (OS::filterHalfBandFIREquiripple, w3, -75.0f, w3, -75.0f);
+    os.setUsingIntegerLatency (false);
+}
+constexpr int osFactor = 8;
+
 inline float dbToGain (float db) noexcept { return std::pow (10.0f, db * 0.05f); }
 inline float gainToDb (float g) noexcept  { return 20.0f * std::log10 (std::max (g, 1.0e-6f)); }
 
@@ -56,13 +74,15 @@ public:
 
     static void design (const Settings& s, double fs, BiquadCoeffs out[6])
     {
+        using Pr = BiquadCoeffs::Proto;
         // passe-haut du 4e ordre (Butterworth : deux cellules Q 0.54 et 1.31)
         out[0] = BiquadCoeffs::highPass (fs, s.hpf, 0.5412);
         out[1] = BiquadCoeffs::highPass (fs, s.hpf, 1.3066);
-        out[2] = BiquadCoeffs::lowShelf (fs, s.lowF, s.lowG, 0.6);
-        out[3] = BiquadCoeffs::peak (fs, s.lmF, s.lmQ, s.lmG);
-        out[4] = BiquadCoeffs::peak (fs, s.hmF, s.hmQ, s.hmG);
-        out[5] = BiquadCoeffs::highShelf (fs, s.airF, s.airG, 0.6);
+        // shelves et cloches apparies au prototype analogique (pas de tassement pres de Nyquist)
+        out[2] = BiquadCoeffs::matched (Pr::lowShelf,  fs, s.lowF, s.lowG, BiquadCoeffs::shelfQ (s.lowG, 0.6));
+        out[3] = BiquadCoeffs::matched (Pr::peak,      fs, s.lmF, s.lmG, s.lmQ);
+        out[4] = BiquadCoeffs::matched (Pr::peak,      fs, s.hmF, s.hmG, s.hmQ);
+        out[5] = BiquadCoeffs::matched (Pr::highShelf, fs, s.airF, s.airG, BiquadCoeffs::shelfQ (s.airG, 0.6));
     }
 
     Settings readSettings() const
@@ -73,49 +93,69 @@ public:
 
     void process (juce::AudioBuffer<float>& buf, int n)
     {
-        // glissement doux des reglages vers la cible (evite les sauts de coefficients)
+        // Les reglages glissent vers leur cible et les coefficients sont recalcules toutes les
+        // 16 echantillons pendant le mouvement : aucun "zipper", aucun saut de filtre.
         const auto target = readSettings();
-        if (first) { cur = target; first = false; }
-        else
-        {
-            const float k = (float) std::exp (-(double) n / (0.03 * fs));
-            float* c = &cur.hpf;
-            const float* t = &target.hpf;
-            for (int i = 0; i < 11; ++i)
-            {
-                const bool logScale = (i == 0 || i == 1 || i == 3 || i == 5 || i == 6 || i == 8 || i == 9);
-                if (logScale) c[i] = std::exp (std::log (t[i]) + (std::log (c[i]) - std::log (t[i])) * k);
-                else          c[i] = t[i] + (c[i] - t[i]) * k;
-            }
-        }
+        if (first) { cur = target; first = false; redesign(); }
 
-        BiquadCoeffs k[6];
-        design (cur, fs, k);
-        const bool hpfActive = cur.hpf > 11.0f;
-        const bool active[6] = { hpfActive, hpfActive,
-                                 std::abs (cur.lowG) > 0.01f, std::abs (cur.lmG) > 0.01f,
-                                 std::abs (cur.hmG) > 0.01f, std::abs (cur.airG) > 0.01f };
-        for (int b = 0; b < 6; ++b)
-            bands[b].k = k[b];
+        auto* L = buf.getWritePointer (0);
+        auto* R = buf.getWritePointer (1);
+        constexpr int sub = 16;
+        const float k = (float) std::exp (-(double) sub / (0.025 * fs));
 
-        for (int ch = 0; ch < 2; ++ch)
+        for (int start = 0; start < n; start += sub)
         {
-            auto* d = buf.getWritePointer (ch);
+            const int len = std::min (sub, n - start);
+            if (glide (target, k)) redesign();
+
             for (int b = 0; b < 6; ++b)
             {
-                if (! active[b]) { bands[b].z1[ch] = bands[b].z2[ch] = 0.0; continue; }
+                if (b < 2 && ! hpfActive) continue;
                 auto& f = bands[b];
-                for (int i = 0; i < n; ++i)
-                    d[i] = f.process (d[i], ch);
+                for (int i = start; i < start + len; ++i)
+                {
+                    L[i] = f.process (L[i], 0);
+                    R[i] = f.process (R[i], 1);
+                }
             }
         }
     }
 
 private:
+    // rapproche les reglages courants de la cible ; renvoie vrai si quelque chose a bouge
+    bool glide (const Settings& target, float k)
+    {
+        float* c = &cur.hpf;
+        const float* t = &target.hpf;
+        bool moved = false;
+        for (int i = 0; i < 11; ++i)
+        {
+            if (c[i] == t[i]) continue;
+            const bool logScale = (i == 0 || i == 1 || i == 3 || i == 5 || i == 6 || i == 8 || i == 9);
+            float v = logScale ? std::exp (std::log (t[i]) + (std::log (c[i]) - std::log (t[i])) * k)
+                               : t[i] + (c[i] - t[i]) * k;
+            if (std::abs (v - t[i]) <= 1.0e-4f * std::max (1.0f, std::abs (t[i]))) v = t[i];
+            c[i] = v;
+            moved = true;
+        }
+        return moved;
+    }
+
+    void redesign()
+    {
+        BiquadCoeffs k[6];
+        design (cur, fs, k);
+        for (int b = 0; b < 6; ++b) bands[b].k = k[b];
+        // le passe-haut ne s'eteint qu'en butee basse (10 Hz), quand il n'a plus d'effet audible
+        const bool hp = cur.hpf > 10.05f;
+        if (hp && ! hpfActive) { bands[0].reset(); bands[1].reset(); }
+        hpfActive = hp;
+    }
+
     P hpf, lowF, lowG, lmF, lmG, lmQ, hmF, hmG, hmQ, airF, airG;
     Biquad bands[6];
     Settings cur {};
-    bool first = true;
+    bool first = true, hpfActive = false;
     double fs = 44100.0;
 };
 
@@ -131,7 +171,13 @@ public:
         mix.bind (s, "comp_mix");
     }
 
-    void prepare (double sampleRate) { fs = sampleRate; reset(); }
+    void prepare (double sampleRate)
+    {
+        fs = sampleRate;
+        mkSm.reset (fs, 0.05);  mkSm.setCurrentAndTargetValue (dbToGain (makeup.get()));
+        mixSm.reset (fs, 0.05); mixSm.setCurrentAndTargetValue (mix.get());
+        reset();
+    }
     void reset() { envFast = envSlow = 0.0f; sc.reset(); }
 
     void process (juce::AudioBuffer<float>& buf, int n)
@@ -145,8 +191,8 @@ public:
         const bool autoRel = relS < 0.0f;
         const float relFast = coef (autoRel ? 0.06f : relS);
         const float relSlow = coef (autoRel ? 1.4f : relS);
-        const float mk = dbToGain (makeup.get());
-        const float wet = mix.get();
+        mkSm.setTargetValue (dbToGain (makeup.get()));
+        mixSm.setTargetValue (mix.get());
         sc.k = BiquadCoeffs::highPass (fs, scHpf.get(), 0.7071);
         const bool useHpf = scHpf.get() > 21.0f;
 
@@ -173,9 +219,11 @@ public:
             const float env = autoRel ? 0.55f * envFast + 0.45f * envSlow : envFast;
 
             maxGr = std::min (maxGr, env);
-            const float g = dbToGain (env) * mk;
-            L[i]  = L[i]  * (1.0f - wet) + L[i]  * g * wet;
-            Rr[i] = Rr[i] * (1.0f - wet) + Rr[i] * g * wet;
+            // gain lisse par le detecteur, rattrapage et melange lisses : pas de clic au reglage
+            const float wet = mixSm.getNextValue();
+            const float g = (1.0f - wet) + dbToGain (env) * mkSm.getNextValue() * wet;
+            L[i]  *= g;
+            Rr[i] *= g;
         }
         gainReduction.store (maxGr, std::memory_order_relaxed);
     }
@@ -186,6 +234,8 @@ private:
     float coef (float seconds) const { return (float) std::exp (-1.0 / (std::max (seconds, 1.0e-5f) * fs)); }
 
     P thresh, ratio, attack, release, makeup, scHpf, mix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> mkSm { 1.0f };
+    juce::SmoothedValue<float> mixSm;
     Biquad sc;
     float envFast = 0.0f, envSlow = 0.0f;
     double fs = 44100.0;
@@ -294,12 +344,14 @@ private:
 };
 
 //==============================================================================
-// Rack 4 : saturation / distorsion, sur-echantillonnee x2. Plusieurs couleurs, du transformateur au repliement.
+// Rack 4 : saturation / distorsion, sur-echantillonnee x8 a phase lineaire. Plusieurs couleurs, du transformateur au repliement.
 class DriveRack
 {
 public:
     explicit DriveRack (juce::AudioProcessorValueTreeState& s)
     {
+        setupOversampler (osWet, 0.20f);
+        setupOversampler (osDry, 0.20f);
         mode.bind (s, "drive_mode"); amount.bind (s, "drive_amount"); tone.bind (s, "drive_tone");
         bias.bind (s, "drive_bias"); mix.bind (s, "drive_mix"); trim.bind (s, "drive_trim");
         lowCut.bind (s, "drive_lowcut"); hiCut.bind (s, "drive_hicut");
@@ -313,8 +365,10 @@ public:
         osWet.initProcessing ((size_t) maxBlock);
         osDry.initProcessing ((size_t) maxBlock);
         dry.setSize (2, maxBlock, false, true, true);
-        driveSm.reset (fs * 2.0, 0.03);
+        driveSm.reset (fs * osFactor, 0.03);
         onSm.reset (fs, 0.03);
+        wetSm.reset (fs, 0.05);  wetSm.setCurrentAndTargetValue (mix.get());
+        trimSm.reset (fs, 0.05); trimSm.setCurrentAndTargetValue (dbToGain (trim.get()));
         onSm.setCurrentAndTargetValue (enabled.on() ? 1.0f : 0.0f);
         reset();
     }
@@ -333,14 +387,14 @@ public:
     void process (juce::AudioBuffer<float>& buf, int n)
     {
         const int m = mode.choice();
-        const double osFs = fs * 2.0;
+        const double osFs = fs * osFactor;
         const float driveDb = amount.get() + (punish.on() ? 20.0f : 0.0f);
         driveSm.setTargetValue (dbToGain (driveDb));
         const float b = bias.get();
         onSm.setTargetValue (enabled.on() ? 1.0f : 0.0f);
-        const float wetTarget = mix.get();
+        wetSm.setTargetValue (mix.get());
         const float tl = tone.get();
-        const float outTarget = dbToGain (trim.get());
+        trimSm.setTargetValue (dbToGain (trim.get()));
 
         preHigh.k = BiquadCoeffs::highPass (osFs, lowCut.get(), 0.7071);
         postHi.k  = lowPassCoeffs (osFs, hiCut.get());
@@ -392,8 +446,8 @@ public:
         for (int i = 0; i < n; ++i)
         {
             const float on = onSm.getNextValue();
-            const float wet = wetTarget * on;
-            const float out = 1.0f + (outTarget - 1.0f) * on;
+            const float wet = wetSm.getNextValue() * on;
+            const float out = 1.0f + (trimSm.getNextValue() - 1.0f) * on;
             for (int ch = 0; ch < 2; ++ch)
             {
                 auto* w = buf.getWritePointer (ch);
@@ -452,15 +506,16 @@ private:
             case 5: // CRUSHER : saturation + reduction d'echantillonnage et de resolution
             {
                 const float y = std::tanh (2.0f * x);
-                if (ch == 0 && ++crushCount >= 1 + (int) (b * 14.0f)) crushCount = 0;
+                if (ch == 0 && ++crushCount >= 1 + (int) (b * 14.0f * (osFactor / 2))) crushCount = 0;
                 if (crushCount == 0) crushHold[ch] = y;
                 const float steps = 4.0f + (1.0f - b) * 60.0f;
                 return std::round (crushHold[ch] * steps) / steps;
             }
-            case 6: // FUZZ : ecretage dur, gate leger
+            case 6: // FUZZ : ecretage quasi carre, mais derivable (les harmoniques tres hautes chutent vite,
+                    // donc pas de repliement metallique parasite)
             {
-                const float y = juce::jlimit (-1.0f, 1.0f, 3.0f * x + b * 0.5f) - juce::jlimit (-1.0f, 1.0f, b * 0.5f);
-                return y * 0.8f;
+                auto hard = [] (float v) { const float v4 = v * v * v * v; return v / std::sqrt (std::sqrt (1.0f + v4 * v4)); };
+                return (hard (3.0f * x + b * 0.5f) - hard (b * 0.5f)) * 0.8f;
             }
             default: // FOLD : repliement d'onde, metallique
             {
@@ -472,8 +527,9 @@ private:
 
     P mode, amount, tone, bias, mix, trim, lowCut, hiCut, thump, punish, enabled;
     juce::SmoothedValue<float> onSm { 1.0f };
-    juce::dsp::Oversampling<float> osWet { 2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false };
-    juce::dsp::Oversampling<float> osDry { 2, 1, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false };
+    juce::dsp::Oversampling<float> osWet { 2 }, osDry { 2 };
+    juce::SmoothedValue<float> wetSm;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> trimSm { 1.0f };
     juce::AudioBuffer<float> dry;
     Biquad preLow, preHigh, postHi, thumpF;
     OnePole tapeLp, tilt;
@@ -505,6 +561,9 @@ public:
         reverb.setSampleRate (fs);
         verbHp.setCutoff (300.0, fs);
         verbLp.setCutoff (6000.0, fs);
+        wetSm.reset (fs, 0.05);  wetSm.setCurrentAndTargetValue (mix.get());
+        ringSm.reset (fs, 0.05); ringSm.setCurrentAndTargetValue (ring.get());
+        hazeSm.reset (fs, 0.1);  hazeSm.setCurrentAndTargetValue (haze.get());
         reset();
     }
 
@@ -526,11 +585,11 @@ public:
         const float p = prob.get();
         const double divBeats = Params::glitchDivBeats (div.choice());
         const float ch = chaos.get();
-        const float ringAmt = ring.get();
+        ringSm.setTargetValue (ring.get());
         const float rf = ringF.get();
         const float cr = crush.get();
-        const float wet = mix.get();
-        const float hz = haze.get();
+        wetSm.setTargetValue (mix.get());
+        hazeSm.setTargetValue (haze.get());
         const int histLen = hist.getNumSamples();
         const double divSamples = divBeats * t.samplesPerBeat;
         const float fadeEvent = (float) (0.004 * fs);
@@ -588,6 +647,7 @@ public:
             }
 
             // --- modulation en anneau, la frequence derive avec le chaos
+            const float ringAmt = ringSm.getNextValue();
             if (ringAmt > 0.0f)
             {
                 ringMul += (ringMulTarget - ringMul) * 0.0005f;
@@ -606,6 +666,7 @@ public:
                 yR = std::round (holdR * steps) / steps;
             }
 
+            const float wet = wetSm.getNextValue();
             L[i] = inL * (1.0f - wet) + yL * wet;
             R[i] = inR * (1.0f - wet) + yR * wet;
 
@@ -613,7 +674,10 @@ public:
         }
 
         // --- brume : reverb legere, filtree, ajoutee au signal
-        if (hz > 0.001f)
+        const float hzStart = hazeSm.getCurrentValue();
+        hazeSm.skip (n);
+        const float hz = hazeSm.getCurrentValue();
+        if (std::max (hz, hzStart) > 0.001f)
         {
             juce::Reverb::Parameters rp;
             rp.roomSize = 0.55f + 0.44f * decay.get();
@@ -634,9 +698,8 @@ public:
                 }
             }
             reverb.processStereo (verb.getWritePointer (0), verb.getWritePointer (1), n);
-            const float send = hz * hz * 0.6f;
             for (int c = 0; c < 2; ++c)
-                buf.addFrom (c, 0, verb, c, 0, n, send);
+                buf.addFromWithRamp (c, 0, verb.getReadPointer (c), n, hzStart * hzStart * 0.6f, hz * hz * 0.6f);
         }
         activity.store (act, std::memory_order_relaxed);
     }
@@ -665,6 +728,7 @@ private:
 
     P haze, decay, prob, div, chaos, ring, ringF, crush, mix;
     juce::AudioBuffer<float> hist, verb;
+    juce::SmoothedValue<float> wetSm, ringSm, hazeSm;
     juce::Reverb reverb;
     OnePole verbHp, verbLp;
     juce::Random rng { 0x5eed };

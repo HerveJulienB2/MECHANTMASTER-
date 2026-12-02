@@ -20,6 +20,13 @@ MechantProcessor::MechantProcessor()
     outGain.bind (apvts, "out_gain");
     clipOn.bind (apvts, "clip_on");
     ceiling.bind (apvts, "ceiling");
+    analogOn.bind (apvts, "analog_on");
+    analogModel.bind (apvts, "analog_model");
+    analogDrive.bind (apvts, "analog_drive");
+    autoGainAmt.bind (apvts, "autogain");
+    for (int r = 0; r < Params::numRacks; ++r)
+        if (Params::hasAutoGain (r))
+            rackAuto[r].bind (apvts, Params::autoId (r));
 }
 
 bool MechantProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -51,6 +58,10 @@ void MechantProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     glueRack.prepare (sampleRate);
     spaceRack.prepare (sampleRate);
     loudness.prepare (sampleRate);
+    for (auto& a : rackAg) a.prepare (sampleRate);
+    globalAg.prepare (sampleRate);
+    outStage.prepare (sampleRate, samplesPerBlock);
+    outStage.setTargets (analogOn.on(), analogModel.choice(), analogDrive.get(), outGain.get(), clipOn.on(), ceiling.get(), true);
 
     for (int r = 0; r < Params::numRacks; ++r)
     {
@@ -59,9 +70,11 @@ void MechantProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     }
 
     inSm.reset (sampleRate, 0.05);     inSm.setCurrentAndTargetValue (dbToGain (inGain.get()));
-    outSm.reset (sampleRate, 0.05);    outSm.setCurrentAndTargetValue (dbToGain (outGain.get()));
 
-    setLatencySamples (roundToInt (driveRack.latency()));
+    // latence constante : saturation x4 et section de sortie x4, toujours dans le chemin
+    const float lat = driveRack.latency() + outStage.latency();
+    jassert (std::abs (lat - std::round (lat)) < 1.0e-3f);
+    setLatencySamples (roundToInt (lat));
 }
 
 std::uint32_t MechantProcessor::pack (const std::array<int, Params::numRacks>& o) noexcept
@@ -153,6 +166,7 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
         main.getWritePointer (1)[i] *= g;
     }
     measure (main, n, inRms, inPeak);
+    globalAg.measureIn (main, n);
 
     // les racks, dans l'ordre choisi
     const auto o = getOrder();
@@ -162,7 +176,10 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
 
         if (r == Params::drive)          // la saturation gere elle-meme son bypass (latence constante)
         {
+            const bool active = driveRack.isActive();
+            if (active) rackAg[r].measureIn (main, n);
             driveRack.process (main, n);
+            if (active) rackAg[r].apply (main, n, rackAuto[r].on() ? 1.0f : 0.0f);
             continue;
         }
 
@@ -182,6 +199,9 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             for (int ch = 0; ch < 2; ++ch)
                 dryScratch.copyFrom (ch, 0, main, ch, 0, n);
 
+        const bool ag = Params::hasAutoGain (r);
+        if (ag) rackAg[r].measureIn (main, n);
+
         switch (r)
         {
             case Params::eq:     eqRack.process (main, n); break;
@@ -192,6 +212,9 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             case Params::space:  spaceRack.process (main, n); break;
             default: break;
         }
+
+        // auto-gain du module : compare avant/apres et compense (le volume ne trompe plus l'oreille)
+        if (ag) rackAg[r].apply (main, n, rackAuto[r].on() ? 1.0f : 0.0f);
 
         if (fading)
             for (int i = 0; i < n; ++i)
@@ -205,34 +228,22 @@ void MechantProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
             }
     }
 
-    // section de sortie : gain, ecreteur doux
-    outSm.setTargetValue (dbToGain (outGain.get()));
-    const bool clip = clipOn.on();
-    const float c = dbToGain (ceiling.get());
-    const float k = 0.75f * c;
-    auto* L = main.getWritePointer (0);
-    auto* R = main.getWritePointer (1);
+    // auto-gain global : la sortie des racks est ramenee a la sonie de l'entree
+    globalAg.apply (main, n, autoGainAmt.get());
 
-    for (int i = 0; i < n; ++i)
+    // section de sortie sur-echantillonnee : etage analogique, gain, ecreteur doux
+    outStage.setTargets (analogOn.on(), analogModel.choice(), analogDrive.get(), outGain.get(), clipOn.on(), ceiling.get());
+    outStage.process (main, n);
+
     {
-        const float g = outSm.getNextValue();
-        float l = L[i] * g, r = R[i] * g;
-
-        if (clip)
+        const auto* L = main.getReadPointer (0);
+        const auto* R = main.getReadPointer (1);
+        for (int i = 0; i < n; i += 2)
         {
-            auto soft = [c, k] (float x)
-            {
-                const float a = std::abs (x);
-                if (a <= k) return x;
-                const float y = k + (c - k) * std::tanh ((a - k) / (c - k));
-                return x < 0.0f ? -y : y;
-            };
-            l = soft (l);
-            r = soft (r);
+            scope.push (0.5f * (L[i] + R[i]));
+            scopeL.push (L[i]);
+            scopeR.push (R[i]);
         }
-        L[i] = l;
-        R[i] = r;
-        if ((i & 1) == 0) { scope.push (0.5f * (l + r)); scopeL.push (l); scopeR.push (r); }
     }
 
     measure (main, n, outRms, outPeak);
